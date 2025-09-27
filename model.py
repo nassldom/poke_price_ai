@@ -1,8 +1,11 @@
-# CatBoost implementation
 import pandas as pd
 from catboost import CatBoostRegressor, Pool
-from sklearn.model_selection import KFold, cross_val_score, ParameterSampler
+from sklearn.model_selection import KFold, ParameterSampler
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+import numpy as np
 import os
+import matplotlib.pyplot as plt
+import seaborn as sns
 
 def load_data():
     for p in ["data/training_data.csv"]:
@@ -27,78 +30,115 @@ X = data[feature_cols].copy()
 
 cat_cols = ["Prefix", "Suffix", "Trainer", "Pokemon", "ID", "SeltenheitCode", "Set", "Sprache", "Holo"]
 num_cols = ["Jahr"]
-
-# Fehlende Werte auffüllen (CatBoost kann mit NaN umgehen, aber ggf. trotzdem sinnvoll)
 for c in num_cols:
     X[c] = X[c].fillna(0)
 for col in cat_cols:
     X[col] = X[col].fillna("none").astype(str)
 
-param_grid = {
-    "depth": [6, 8, 10, 12],
-    "iterations": [700, 1000, 1500],
-    "learning_rate": [0.05, 0.03, 0.01],
-    "l2_leaf_reg": [3, 5, 7, 9],
-    "min_data_in_leaf": [16, 32, 48],
+# param_grid = {
+#     "depth": [6, 8, 10, 12],
+#     "iterations": [700, 1000, 1500],
+#     "learning_rate": [0.05, 0.03, 0.01],
+#     "l2_leaf_reg": [3, 5, 7, 9],
+#     "min_data_in_leaf": [16, 32, 48],
+# }
+
+# samples = list(ParameterSampler(param_grid, n_iter=8, random_state=42))
+# best_score = float("inf")
+# best_params = None
+
+# for params in samples:
+#     model = CatBoostRegressor(
+#         **params,
+#         eval_metric="MAE",
+#         cat_features=cat_cols,
+#         task_type="GPU",
+#         random_state=42,
+#         verbose=0
+#     )
+#     cv = KFold(n_splits=5, shuffle=True, random_state=42)
+#     mae_scores, mse_scores, rmse_scores, r2_scores = [], [], [], []
+#     preds_all, idx_all = [], []
+#     for train_idx, val_idx in cv.split(X):
+#         train_pool = Pool(X.iloc[train_idx], y_raw.iloc[train_idx], cat_features=cat_cols)
+#         val_pool = Pool(X.iloc[val_idx], y_raw.iloc[val_idx], cat_features=cat_cols)
+#         model.fit(train_pool, eval_set=val_pool, use_best_model=True)
+#         preds = model.predict(val_pool)
+#         true  = y_raw.iloc[val_idx]
+#         mae  = mean_absolute_error(true, preds)
+#         mse  = mean_squared_error(true, preds)
+#         rmse = np.sqrt(mse)
+#         r2   = r2_score(true, preds)
+#         mae_scores.append(mae)
+#         mse_scores.append(mse)
+#         rmse_scores.append(rmse)
+#         r2_scores.append(r2)
+#         preds_all.append(pd.DataFrame({
+#             "idx": val_idx,
+#             "true": true.values,
+#             "pred": preds,
+#         }))
+#     score = pd.Series(mae_scores).mean()
+#     print(f"Test mit {params}: MAE={score:.2f}, RMSE={np.mean(rmse_scores):.2f}, R²={np.mean(r2_scores):.3f}")
+#     if score < best_score:
+#         best_score = score
+#         best_params = params
+#         best_preds = pd.concat(preds_all, ignore_index=True)
+
+# print("Beste Parameter:", best_params)
+best_params = {
+    "depth": 12,
+    "iterations": 1500,
+    "learning_rate": 0.05,
+    "l2_leaf_reg": 7,
+    "min_data_in_leaf": 16,
 }
+# Fehleranalyse auf Gesamtmodell
+# Gesamtdaten fitten
+model = CatBoostRegressor(
+    **best_params,
+    eval_metric="MAE",
+    cat_features=cat_cols,
+    task_type="GPU",
+    random_state=42,
+    verbose=0
+)
+pool = Pool(data=X, label=y_raw, cat_features=cat_cols)
+model.fit(pool)
 
-samples = list(ParameterSampler(param_grid, n_iter=8, random_state=42))
-best_score = float("inf")
-best_params = None
+preds = model.predict(X)
+data['pred'] = preds
+data['abs_error'] = abs(preds - y_raw)
+bins = [0, 5, 10, 20, 50, 100, 500, 10000]
+labels = ['0-5', '5-10', '10-20', '20-50', '50-100', '100-500', '500+']
+data['price_bucket'] = pd.cut(data['Preis'], bins=bins, labels=labels)
 
-for params in samples:
-    model = CatBoostRegressor(
-        **params,
-        eval_metric="MAE",
-        cat_features=cat_cols,
-        task_type="GPU",
-        random_state=42,
-        verbose=0
-    )
-    cv = KFold(n_splits=5, shuffle=True, random_state=42)
-    mae_scores = []
-    for train_idx, val_idx in cv.split(X):
-        train_pool = Pool(X.iloc[train_idx], y_raw.iloc[train_idx], cat_features=cat_cols)
-        val_pool = Pool(X.iloc[val_idx], y_raw.iloc[val_idx], cat_features=cat_cols)
-        model.fit(train_pool, eval_set=val_pool, use_best_model=True)
-        preds = model.predict(val_pool)
-        mae = (abs(preds - y_raw.iloc[val_idx])).mean()
-        mae_scores.append(mae)
-    score = pd.Series(mae_scores).mean()
-    print(f"Test mit {params}: MAE={score:.2f}")
-    if score < best_score:
-        best_score = score
-        best_params = params
+print("\nMAE nach SeltenheitCode:")
+print(data.groupby('SeltenheitCode')['abs_error'].mean().sort_values())
 
-print("Beste Parameter:", best_params)
+print("\nMAE nach Preisbereich:")
+print(data.groupby('price_bucket')['abs_error'].mean())
 
-# # CatBoostRegressor mit GPU nutzen
-# model = CatBoostRegressor(
-#     iterations=1000,
-#     learning_rate=0.05,
-#     depth=8,
-#     eval_metric="MAE",
-#     task_type="GPU", # falls CUDA korrekt installiert!
-#     random_state=42,
-#     verbose=200
-# )
+print("\nMAE nach Set:")
+print(data.groupby('Set')['abs_error'].mean().sort_values()[:10]) # Top10 Sets
 
-# # CatBoost braucht die Namen der Kategorie-Spalten
-# pool = Pool(data=X, label=y_raw, cat_features=cat_cols)
+# Visualisierung (optional)
+plt.figure(figsize=(10,5))
+plt.hist(data['abs_error'], bins=50)
+plt.title('Fehlerverteilung (Abs Error)')
+plt.xlabel('Absoluter Fehler')
+plt.ylabel('Anzahl Karten')
+plt.show()
 
-# # Cross-Validation (analog zu sklearn)
-# cv = KFold(n_splits=5, shuffle=True, random_state=42)
-# mae_scores = []
-# for train_idx, val_idx in cv.split(X):
-#     train_pool = Pool(X.iloc[train_idx], y_raw.iloc[train_idx], cat_features=cat_cols)
-#     val_pool   = Pool(X.iloc[val_idx],  y_raw.iloc[val_idx],  cat_features=cat_cols)
-#     model.fit(train_pool, eval_set=val_pool, use_best_model=True)
-#     preds = model.predict(val_pool)
-#     mae = (abs(preds - y_raw.iloc[val_idx])).mean()
-#     mae_scores.append(mae)
-# print(f"CatBoostRegressor → CV5 MAE: Mittel={float(pd.Series(mae_scores).mean()):.2f} €, Std={float(pd.Series(mae_scores).std()):.2f}, Folds={list(pd.Series(mae_scores).round(2))}")
+plt.figure(figsize=(8, 5))
+sns.boxplot(data=data, x='SeltenheitCode', y='abs_error')
+plt.title('Boxplot: Fehler pro Seltenheit')
+plt.show()
 
-# # Gesamtdaten fitten
-# model.fit(pool)
+importances = model.get_feature_importance()
+plt.barh(feature_cols, importances)
+plt.title('Feature Importances')
+plt.show()
 
-# model.save_model("poke_catboost.cbm")
+print("\nWorst 10 Fehler im Datensatz:")
+print(data.sort_values('abs_error', ascending=False).head(10)[['Name','Set','SeltenheitCode','Preis','pred','abs_error']])
