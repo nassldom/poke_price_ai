@@ -1,0 +1,17 @@
+supertype - Pokémon, Trainer, Energy
+
+ID - sv10-1 - split to set and no.
+
+Name - Ethans Pinsir
+	- PKMN
+	- Jemandes
+	- Ex, V, Vstar, Vmax, Mega, Break
+
+rarity - common, uncommon, rare, SIR, Hyper Rare, Rare Secret + 
+Illustration Rare, Trainer Gallery, Promo, ACE SPEC Rare + Rare ACE, 
+Rainbow, sonstiges
+
+Holo: rarity ("Rare Holo") -> lowPrice = Holo, 
+reversePrice =! null -> reverse, sonst normal
+
+cardmarket - Prices - lowPrice, reverseHoloLow
