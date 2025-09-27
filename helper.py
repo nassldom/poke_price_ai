@@ -47,7 +47,11 @@ def date_from_path(path: str):
 def pick_price(prices: dict):
     if not isinstance(prices, dict): return None
     lowPrice = prices.get("lowPrice")
+    if lowPrice is not None and lowPrice > 200:
+        lowPrice = 201.99
     reversePrice = prices.get("reverseHoloLow")
+    if reversePrice is not None and reversePrice > 200:
+        reversePrice = 201.99
 
     return lowPrice, reversePrice
 
@@ -97,7 +101,7 @@ def load_set_years(csv_path=SET_YEARS_CSV):
     return mapping
 
 def extract_card_name_features(name: str) -> dict:
-    print(f"{name} in extract")
+    #print(f"{name} in extract")
     # Sonderbezeichnungen Listen (vorn/hinten)
     prefix_tags = ["mega"]
     suffix_tags = ["ex", "v", "vmax", "gx", "vstar", "break"]
@@ -151,8 +155,9 @@ def extract_features():
 
     # Quelle: NUR json/ (rekursiv). Snapshots kommen via sync_backend_cache.py hier rein.
     files = sorted(set(
-        glob.glob(os.path.join("json", "*.json")) +
-        glob.glob(os.path.join("json", "**", "*.json"), recursive=True)
+        # glob.glob(os.path.join("json", "*.json")) +
+        # glob.glob(os.path.join("json", "**", "*.json"), recursive=True)
+        glob.glob("json/2025-09-27/*.json")
     ))
     if not files:
         raise SystemExit('Keine JSONs unter "json/". Bitte zuerst sync_backend_cache.py ausführen oder Dateien ablegen.')

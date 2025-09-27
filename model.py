@@ -113,6 +113,8 @@ bins = [0, 5, 10, 20, 50, 100, 500, 10000]
 labels = ['0-5', '5-10', '10-20', '20-50', '50-100', '100-500', '500+']
 data['price_bucket'] = pd.cut(data['Preis'], bins=bins, labels=labels)
 
+model.save_model("catboost_model.cbm")
+
 print("\nMAE nach SeltenheitCode:")
 print(data.groupby('SeltenheitCode')['abs_error'].mean().sort_values())
 
