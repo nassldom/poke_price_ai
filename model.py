@@ -1,146 +1,211 @@
+# model.py
+# Trainiert CatBoost auf training_data.csv und speichert catboost_model.cbm
+# Erwartete Spalten in training_data.csv:
+# Name, ID, SeltenheitCode, Jahr, Preis, Set, Sprache, Holo, (weitere werden ignoriert)
+
+from __future__ import annotations
+import argparse
+from pathlib import Path
+import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor, Pool
-from sklearn.model_selection import KFold, ParameterSampler
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-import numpy as np
-import os
-import matplotlib.pyplot as plt
-import seaborn as sns
 
-def load_data():
-    for p in ["data/training_data.csv"]:
-        if os.path.exists(p):
-            return pd.read_csv(p), p
-    raise FileNotFoundError("Keine CSV gefunden. Erwartet: data/training_data.csv oder data.csv")
+# ---------- Helper laden (Fallbacks, falls helper.py fehlt) ----------
 
-def pick_price_column(df: pd.DataFrame) -> str:
-    prefs = ["Preis"]
-    for c in prefs:
-        if c in df.columns and df[c].notna().any():
-            return c
-    raise ValueError("Keine geeignete Preis-Spalte gefunden.")
+def _fallback_extract_card_name_features(name: str) -> dict:
+    s = (name or "").strip()
+    low = s.lower()
+    trainer = "trainer" if "trainer" in low else "none"
+    parts = [p for p in s.replace("/", " ").split() if p]
+    if len(parts) == 0:
+        return {"prefix": "none", "suffix": "none", "trainer": trainer, "pokemon": "none"}
+    if len(parts) == 1:
+        w = parts[0].lower()
+        return {"prefix": w, "suffix": w, "trainer": trainer, "pokemon": w}
+    prefix = parts[0].lower()
+    suffix = parts[-1].lower()
+    pokemon = " ".join(parts[1:-1]).lower() if len(parts) > 2 else parts[0].lower()
+    return {"prefix": prefix or "none", "suffix": suffix or "none", "trainer": trainer, "pokemon": pokemon or "none"}
 
-# Daten laden & Feature-Spalten definieren
-data, used_path = load_data()
-price_col = pick_price_column(data)
-y_raw = data[price_col].astype(float)
+def _fallback_infer_set_from_id(card_id: str) -> str:
+    if isinstance(card_id, str) and "-" in card_id:
+        return card_id.split("-")[0].strip().lower()
+    return "unknown"
 
-feature_cols = ["Prefix", "Suffix", "Trainer", "Pokemon", "ID", "SeltenheitCode", "Jahr", "Set", "Sprache", "Holo"]
-X = data[feature_cols].copy()
+def _fallback_load_set_years() -> dict:
+    return {}
 
-cat_cols = ["Prefix", "Suffix", "Trainer", "Pokemon", "ID", "SeltenheitCode", "Set", "Sprache", "Holo"]
-num_cols = ["Jahr"]
-for c in num_cols:
-    X[c] = X[c].fillna(0)
-for col in cat_cols:
-    X[col] = X[col].fillna("none").astype(str)
+try:
+    from helper import extract_card_name_features, infer_set_from_id, load_set_years  # type: ignore
+except Exception:
+    extract_card_name_features = _fallback_extract_card_name_features
+    infer_set_from_id = _fallback_infer_set_from_id
+    load_set_years = _fallback_load_set_years
 
-# param_grid = {
-#     "depth": [6, 8, 10, 12],
-#     "iterations": [700, 1000, 1500],
-#     "learning_rate": [0.05, 0.03, 0.01],
-#     "l2_leaf_reg": [3, 5, 7, 9],
-#     "min_data_in_leaf": [16, 32, 48],
-# }
+# ---------- Konfiguration ----------
+DATA_PATHS = ["data/training_data.csv", "training_data.csv"]
+MODEL_PATH = "catboost_model.cbm"
 
-# samples = list(ParameterSampler(param_grid, n_iter=8, random_state=42))
-# best_score = float("inf")
-# best_params = None
+FEATURE_COLS = [
+    "Prefix", "Suffix", "Trainer", "Pokemon",
+    "ID", "SeltenheitCode", "Jahr", "Set", "Sprache", "Holo"
+]
+CAT_COLS = [
+    "Prefix", "Suffix", "Trainer", "Pokemon",
+    "ID", "SeltenheitCode", "Set", "Sprache", "Holo"
+]
+NUM_COLS = ["Jahr"]
+TARGET_COL = "Preis"
 
-# for params in samples:
-#     model = CatBoostRegressor(
-#         **params,
-#         eval_metric="MAE",
-#         cat_features=cat_cols,
-#         task_type="GPU",
-#         random_state=42,
-#         verbose=0
-#     )
-#     cv = KFold(n_splits=5, shuffle=True, random_state=42)
-#     mae_scores, mse_scores, rmse_scores, r2_scores = [], [], [], []
-#     preds_all, idx_all = [], []
-#     for train_idx, val_idx in cv.split(X):
-#         train_pool = Pool(X.iloc[train_idx], y_raw.iloc[train_idx], cat_features=cat_cols)
-#         val_pool = Pool(X.iloc[val_idx], y_raw.iloc[val_idx], cat_features=cat_cols)
-#         model.fit(train_pool, eval_set=val_pool, use_best_model=True)
-#         preds = model.predict(val_pool)
-#         true  = y_raw.iloc[val_idx]
-#         mae  = mean_absolute_error(true, preds)
-#         mse  = mean_squared_error(true, preds)
-#         rmse = np.sqrt(mse)
-#         r2   = r2_score(true, preds)
-#         mae_scores.append(mae)
-#         mse_scores.append(mse)
-#         rmse_scores.append(rmse)
-#         r2_scores.append(r2)
-#         preds_all.append(pd.DataFrame({
-#             "idx": val_idx,
-#             "true": true.values,
-#             "pred": preds,
-#         }))
-#     score = pd.Series(mae_scores).mean()
-#     print(f"Test mit {params}: MAE={score:.2f}, RMSE={np.mean(rmse_scores):.2f}, R²={np.mean(r2_scores):.3f}")
-#     if score < best_score:
-#         best_score = score
-#         best_params = params
-#         best_preds = pd.concat(preds_all, ignore_index=True)
+# ---------- Loader ----------
 
-# print("Beste Parameter:", best_params)
-best_params = {
-    "depth": 12,
-    "iterations": 1500,
-    "learning_rate": 0.05,
-    "l2_leaf_reg": 7,
-    "min_data_in_leaf": 16,
-}
-# Fehleranalyse auf Gesamtmodell
-# Gesamtdaten fitten
-model = CatBoostRegressor(
-    **best_params,
-    eval_metric="MAE",
-    cat_features=cat_cols,
-    task_type="GPU",
-    random_state=42,
-    verbose=0
-)
-pool = Pool(data=X, label=y_raw, cat_features=cat_cols)
-model.fit(pool)
+def load_training_data() -> tuple[pd.DataFrame, Path]:
+    for p in DATA_PATHS:
+        path = Path(p)
+        if path.exists():
+            # low_memory=False vermeidet DtypeWarning bei gemischten Spalten
+            df = pd.read_csv(path, low_memory=False)
+            print(f"📄 Trainingsdaten geladen aus: {path} (Zeilen: {len(df)})")
+            return df, path
+    raise FileNotFoundError(f"Keine CSV gefunden. Erwartet eine der Dateien: {DATA_PATHS}")
 
-preds = model.predict(X)
-data['pred'] = preds
-data['abs_error'] = abs(preds - y_raw)
-bins = [0, 5, 10, 20, 50, 100, 500, 10000]
-labels = ['0-5', '5-10', '10-20', '20-50', '50-100', '100-500', '500+']
-data['price_bucket'] = pd.cut(data['Preis'], bins=bins, labels=labels)
+def ensure_required_columns(df: pd.DataFrame) -> None:
+    must_have = ["Name", "ID", "SeltenheitCode", "Jahr", TARGET_COL, "Set", "Sprache", "Holo"]
+    missing = [c for c in must_have if c not in df.columns]
+    if missing:
+        raise ValueError(f"Fehlende Spalten in training_data: {missing}")
 
-model.save_model("catboost_model.cbm")
+# ---------- Feature-Build ----------
 
-print("\nMAE nach SeltenheitCode:")
-print(data.groupby('SeltenheitCode')['abs_error'].mean().sort_values())
+def build_features(df_raw: pd.DataFrame) -> pd.DataFrame:
+    years_map = load_set_years() or {}
+    if years_map:
+        print(f"Set-Jahre geladen aus Mapping (Anzahl: {len(years_map)})")
 
-print("\nMAE nach Preisbereich:")
-print(data.groupby('price_bucket')['abs_error'].mean())
+    rows = []
+    for _, r in df_raw.iterrows():
+        name = r.get("Name", "")
+        card_id = r.get("ID", "")
+        selten = r.get("SeltenheitCode", "r")
+        jahr = r.get("Jahr", 0)
+        set_code = r.get("Set", "unknown")
+        sprache = r.get("Sprache", "eu")
+        holo = r.get("Holo", "normal")
 
-print("\nMAE nach Set:")
-print(data.groupby('Set')['abs_error'].mean().sort_values()[:10]) # Top10 Sets
+        nf = extract_card_name_features(str(name))
+        prefix = (nf.get("prefix") or "none").strip().lower()
+        suffix = (nf.get("suffix") or "none").strip().lower()
+        trainer = (nf.get("trainer") or "none").strip().lower()
+        pokemon = nf.get("pokemon")
+        if isinstance(pokemon, list):
+            pokemon = " & ".join([str(p).strip().lower() for p in pokemon])
+        pokemon = (str(pokemon) if pokemon is not None else "none").strip().lower() or "none"
 
-# Visualisierung (optional)
-plt.figure(figsize=(10,5))
-plt.hist(data['abs_error'], bins=50)
-plt.title('Fehlerverteilung (Abs Error)')
-plt.xlabel('Absoluter Fehler')
-plt.ylabel('Anzahl Karten')
-plt.show()
+        if not set_code or str(set_code).lower() in ("", "nan", "none", "unknown"):
+            set_code = infer_set_from_id(str(card_id)) or "unknown"
+        set_code = str(set_code).strip().lower() or "unknown"
 
-plt.figure(figsize=(8, 5))
-sns.boxplot(data=data, x='SeltenheitCode', y='abs_error')
-plt.title('Boxplot: Fehler pro Seltenheit')
-plt.show()
+        try:
+            jahr = int(jahr) if pd.notna(jahr) else 0
+        except Exception:
+            jahr = int(years_map.get(set_code, 0)) if set_code in years_map else 0
 
-importances = model.get_feature_importance()
-plt.barh(feature_cols, importances)
-plt.title('Feature Importances')
-plt.show()
+        rows.append({
+            "Prefix": prefix,
+            "Suffix": suffix,
+            "Trainer": trainer,
+            "Pokemon": pokemon,
+            "ID": str(card_id).strip().lower() if pd.notna(card_id) else "none",
+            "SeltenheitCode": str(selten).strip().lower() if pd.notna(selten) else "r",
+            "Jahr": jahr,
+            "Set": set_code,
+            "Sprache": str(sprache).strip().lower() if pd.notna(sprache) else "eu",
+            "Holo": str(holo).strip().lower() if pd.notna(holo) else "normal",
+        })
 
-print("\nWorst 10 Fehler im Datensatz:")
-print(data.sort_values('abs_error', ascending=False).head(10)[['Name','Set','SeltenheitCode','Preis','pred','abs_error']])
+    X = pd.DataFrame(rows, columns=FEATURE_COLS)
+    for c in CAT_COLS:
+        X[c] = X[c].astype(str).fillna("none")
+    for c in NUM_COLS:
+        X[c] = pd.to_numeric(X[c], errors="coerce").fillna(0).astype(int)
+    return X
+
+# ---------- Training ----------
+
+def main():
+    parser = argparse.ArgumentParser(description="Trainiere CatBoost-Modell für Pokémon-Preise.")
+    parser.add_argument("--gpu", action="store_true", help="GPU verwenden (CUDA erforderlich).")
+    parser.add_argument("--iterations", type=int, default=1200, help="Anzahl Iterationen (Bäume).")
+    parser.add_argument("--lr", type=float, default=0.05, help="Learning Rate.")
+    parser.add_argument("--depth", type=int, default=10, help="Baumtiefe.")
+    parser.add_argument("--seed", type=int, default=42, help="Zufallssamen.")
+    args = parser.parse_args()
+
+    data, used_path = load_training_data()
+    ensure_required_columns(data)
+
+    # Zielspalte vorbereiten
+    y = pd.to_numeric(data[TARGET_COL], errors="coerce")
+    valid_mask = y.notna() & (y > 0)
+    data = data.loc[valid_mask].reset_index(drop=True)
+    y = y.loc[valid_mask].reset_index(drop=True)
+
+    # Features
+    X = build_features(data)
+
+    # CatBoost-Parameter
+    params = dict(
+        depth=args.depth,
+        iterations=args.iterations,
+        learning_rate=args.lr,
+        l2_leaf_reg=7,
+        min_data_in_leaf=16,
+        eval_metric="MAE",
+        random_seed=args.seed,
+        verbose=True,
+    )
+    if args.gpu:
+        params.update(dict(task_type="GPU", devices="0"))
+
+    model = CatBoostRegressor(**params)
+    cat_idx = [X.columns.get_loc(c) for c in CAT_COLS]
+    train_pool = Pool(X, y, cat_features=cat_idx)
+
+    print("⏳ Training läuft …")
+    model.fit(train_pool)
+    model.save_model(MODEL_PATH)
+    print(f"✅ Modell gespeichert unter: {MODEL_PATH}")
+
+    # In-Sample Evaluation
+    preds = model.predict(train_pool)
+    abs_err = np.abs(preds - y.values)
+
+    data_out = data.copy()
+    data_out["pred"] = preds
+    data_out["abs_error"] = abs_err
+
+    # Preis-Buckets + Auswertung (mit observed=False -> kein FutureWarning)
+    price_col = TARGET_COL
+    bins = [0, 5, 10, 20, 50, 100, 500, 1e9]
+    labels = ["0-5", "5-10", "10-20", "20-50", "50-100", "100-500", "500+"]
+    data_out["price_bucket"] = pd.cut(pd.to_numeric(data_out[price_col], errors="coerce"),
+                                      bins=bins, labels=labels)
+
+    print("\nMAE gesamt: {:.2f} €".format(abs_err.mean()))
+
+    print("\nMAE nach SeltenheitCode:")
+    print(data_out.groupby("SeltenheitCode", observed=False)["abs_error"].mean().sort_values())
+
+    print("\nMAE nach Preisbereich:")
+    print(data_out.groupby("price_bucket", observed=False)["abs_error"].mean())
+
+    print("\nMAE nach Set (Top 10):")
+    print(data_out.groupby("Set", observed=False)["abs_error"].mean().sort_values().head(10))
+
+    # Ergebnisse speichern
+    out_csv = Path(used_path).with_name(Path(used_path).stem + "_train_preds.csv")
+    data_out.to_csv(out_csv, index=False)
+    print(f"\n💾 Trainingsvorhersagen gespeichert unter: {out_csv}")
+
+if __name__ == "__main__":
+    main()
